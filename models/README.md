@@ -1,11 +1,5 @@
-# Pre-trained Models Directory
+# Legacy demo models
 
-This directory contains the trained models:
-- CNN model (97.33% accuracy)
-- LSTM model (94.52% accuracy) 
-- RNN model (82.75% accuracy)
-- SVM model (96.38% accuracy)
-- Decision Tree model (84.99% accuracy)
-- AdaBoost model (85.50% accuracy)
+The repository includes serialized weights, a TF-IDF vectorizer and vocabulary for local inference. Keep matching preprocessing files and weights together. Only load files from a trusted source. The historical training results do not verify these exact artifacts.
 
-Models will be downloaded automatically on first run.
+[Main project and evaluation](https://github.com/sahelmain/AI-Human-Text-Detection-Deep-Learning)

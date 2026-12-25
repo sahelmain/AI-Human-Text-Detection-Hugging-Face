@@ -5,7 +5,7 @@ import json
 import time
 from typing import Dict, Any, List, Optional
 from dataclasses import dataclass
-import streamlit as st
+from text_pipeline import predict, CLASSICAL_MODELS, NEURAL_MODELS
 from pathlib import Path
 
 @dataclass
@@ -32,7 +32,9 @@ class APIEndpoints:
     API-like endpoints for the Streamlit app.
     """
     
-    def __init__(self, model_loader, security_manager, analytics_manager):
+    def __init__(self, model_loader, security_manager, analytics_manager, *, models=None):
+        # Only a fully loaded bundle can reproduce the Streamlit predictions.
+        self.models = models or {}
         self.model_loader = model_loader
         self.security_manager = security_manager
         self.analytics_manager = analytics_manager
@@ -68,18 +70,25 @@ class APIEndpoints:
                     "message": sanitized_text
                 }
             
-            # Load model
-            model = self.model_loader.load_model(request.model_name)
-            if model is None:
+            name = (request.model_name or "cnn").lower()
+            if name not in NEURAL_MODELS | CLASSICAL_MODELS:
+                return {"success": False, "error": "Unknown classifier", "code": 400}
+            try:
+                label, _, confidence = predict(sanitized_text, name, self.models)
+            except KeyError:
                 return {
-                    "error": "Model not available",
+                    "success": False,
+                    "error": "Model bundle unavailable",
                     "code": 503,
-                    "message": f"Model {request.model_name} is not available"
+                    "message": "Pass the loaded Streamlit models bundle to APIEndpoints.",
                 }
-            
-            # Make prediction (simplified - would use actual model prediction)
-            prediction_result = self._make_prediction(sanitized_text, model, request.model_name)
-            
+            except ValueError as exc:
+                return {"success": False, "error": str(exc), "code": 400}
+            prediction_result = {
+                "prediction": "AI" if label == 1 else "Human",
+                "confidence": confidence,
+            }
+
             processing_time = time.time() - start_time
             
             # Track analytics
@@ -168,7 +177,7 @@ class APIEndpoints:
                 errors.append({"index": i, "error": str(e)})
         
         return {
-            "success": True,
+            "success": bool(results),
             "data": {
                 "results": results,
                 "errors": errors,
@@ -184,23 +193,24 @@ class APIEndpoints:
         Returns:
             Model information
         """
-        model_info = self.model_loader.get_model_info()
-        
-        # Add performance statistics
-        enhanced_info = {}
-        for model_name, info in model_info.items():
-            performance_stats = self.analytics_manager.get_model_performance_stats(model_name)
-            enhanced_info[model_name] = {**info, "performance": performance_stats}
-        
+        available = self.available_models()
         return {
             "success": True,
             "data": {
-                "available_models": list(enhanced_info.keys()),
-                "model_details": enhanced_info,
-                "default_model": "CNN"
-            }
+                "available_models": available,
+                "default_model": "cnn" if "cnn" in available else None,
+            },
         }
-    
+
+    def available_models(self):
+        """Return classifiers with the preprocessing assets required by predict."""
+        available = []
+        if "vectorizer" in self.models:
+            available.extend(CLASSICAL_MODELS.intersection(self.models))
+        if "vocab_to_idx" in self.models:
+            available.extend(NEURAL_MODELS.intersection(self.models))
+        return sorted(available)
+
     def get_analytics(self, user_id: str) -> Dict[str, Any]:
         """
         Get analytics data (admin only).
@@ -233,88 +243,21 @@ class APIEndpoints:
         Returns:
             Health status
         """
-        try:
-            # Check if essential models are loaded
-            essential_models = ["SVM", "tfidf_vectorizer"]
-            model_status = {}
-            
-            for model_name in essential_models:
-                try:
-                    model = self.model_loader.load_model(model_name, required=False)
-                    model_status[model_name] = "healthy" if model is not None else "unavailable"
-                except Exception:
-                    model_status[model_name] = "error"
-            
-            overall_health = "healthy" if all(
-                status == "healthy" for status in model_status.values()
-            ) else "degraded"
-            
-            return {
-                "success": True,
-                "data": {
-                    "status": overall_health,
-                    "timestamp": time.time(),
-                    "models": model_status,
-                    "version": "1.0.0"
-                }
-            }
-            
-        except Exception as e:
-            return {
-                "success": False,
-                "data": {
-                    "status": "unhealthy",
-                    "error": str(e),
-                    "timestamp": time.time()
-                }
-            }
-    
-    def _make_prediction(self, text: str, model: Any, model_name: str) -> Dict[str, Any]:
-        """
-        Make prediction using the loaded model.
-        
-        Args:
-            text: Text to analyze
-            model: Loaded model
-            model_name: Name of the model
-            
-        Returns:
-            Prediction result
-        """
-        # This is a simplified version - in real implementation,
-        # would use the actual model prediction logic from utils.py
-        
-        # For demonstration, return dummy prediction
-        import random
-        prediction = "AI" if random.random() > 0.5 else "Human"
-        confidence = random.uniform(0.7, 0.99)
-        
+        available = self.available_models()
         return {
-            "prediction": prediction,
-            "confidence": confidence
+            "success": bool(available),
+            "data": {
+                "status": "available" if available else "unavailable",
+                "timestamp": time.time(),
+                "models": available,
+            },
         }
-    
-    def _generate_explanation(self, text: str, prediction_result: Dict[str, Any]) -> str:
-        """
-        Generate explanation for the prediction.
-        
-        Args:
-            text: Input text
-            prediction_result: Prediction result
-            
-        Returns:
-            Explanation string
-        """
-        prediction = prediction_result["prediction"]
-        confidence = prediction_result["confidence"]
-        
-        if prediction == "AI":
-            return f"This text appears to be AI-generated with {confidence:.1%} confidence. " \
-                   f"Key indicators include consistent style and potentially repetitive patterns."
-        else:
-            return f"This text appears to be human-written with {confidence:.1%} confidence. " \
-                   f"Key indicators include natural variations and personal voice."
-    
+
+    def _generate_explanation(self, text, prediction_result):
+        label = prediction_result["prediction"]
+        score = prediction_result["confidence"]
+        return f"{label} received a model score of {score:.1%}. This does not prove authorship."
+
     def _is_admin_user(self, user_id: str) -> bool:
         """Check if user has admin privileges."""
         # Simple implementation - in production, would check against user database
@@ -323,6 +266,7 @@ class APIEndpoints:
 # Helper functions for Streamlit integration
 def create_api_interface():
     """Create API interface in Streamlit sidebar."""
+    import streamlit as st
     with st.sidebar.expander("🔌 API Access", expanded=False):
         st.markdown("### Programmatic Access")
         st.markdown("This app provides API-like endpoints for programmatic access:")
@@ -340,7 +284,7 @@ def create_api_interface():
         st.markdown("---")
         st.markdown("💡 **Usage Example:**")
         st.code("""
-# Example usage in Python
+# In the app, pass the loaded bundle to APIEndpoints(..., models=models).
 request = PredictionRequest(
     text="Your text here",
     model_name="CNN",

@@ -1,0 +1,8 @@
+{
+  "source": "https://github.com/sahelmain/AI-Human-Text-Detection-Deep-Learning/blob/7d2638fe854a1e47e5e2b7b12f3d306b86237032/Project2_Deep_Learning_Models.ipynb",
+  "labelled_rows": 3728,
+  "evaluation_rows": 746,
+  "epoch": 15,
+  "accuracy_percent": {"CNN": 96.51, "LSTM": 92.90, "RNN": 68.63},
+  "limitations": "Historical split only. The original run built its vocabulary before splitting and monitored the evaluation rows during training. The revised training pipeline has not been benchmarked."
+}

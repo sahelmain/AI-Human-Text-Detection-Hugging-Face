@@ -10,25 +10,27 @@ pinned: false
 license: mit
 ---
 
-# AI vs Human Text Detection 🤖
+# Human and AI essay classification for Streamlit
 
-Advanced AI vs Human text detection using deep learning models. Features CNN (97.33% accuracy), LSTM, RNN, and traditional ML models with interactive Streamlit interface and AI agents for explanations.
+[Main project and evaluation](https://github.com/sahelmain/AI-Human-Text-Detection-Deep-Learning)
 
-## Features
-- Multiple deep learning models (CNN, LSTM, RNN)
-- Traditional ML models (SVM, Decision Tree, AdaBoost)
-- Real-time text analysis with confidence scores
-- File upload support (PDF, DOCX, TXT)
-- Model comparison functionality
-- Interactive visualizations
+This deployment variant uses the shared [inference code](text_pipeline.py) for all six classifiers. Use the main project for the training notebook, split design and results. The [legacy results](historical_results.json) reflect one historical notebook run. The bundled model files have no verified accuracy on unseen prompts. Predictions can be wrong and cannot establish authorship.
 
-## Models Performance
-- CNN: 97.33% accuracy
-- SVM: 96.38% accuracy  
-- LSTM: 94.52% accuracy
-- RNN: 82.75% accuracy
+```bash
+python -m pip install -r requirements.txt
+python -m unittest discover -v
+python -m streamlit run app.py
+```
 
-## Usage
-Simply paste or upload your text to get instant AI vs Human detection results with detailed explanations.
+## In-process prediction interface
 
-Deployed on Hugging Face Spaces for easy access and usage.
+[APIEndpoints](api_endpoints.py) is a Python adapter. It does not start an HTTP service. Pass the same initialized bundle used by Streamlit, along with your validation and analytics dependencies.
+
+```python
+from api_endpoints import APIEndpoints, PredictionRequest
+
+api = APIEndpoints(model_loader, security_manager, analytics_manager, models=models)
+result = api.predict_text(PredictionRequest("An example passage.", "CNN"), user_id)
+```
+
+A missing classifier or preprocessing asset returns code 503 without a prediction. The tests exercise this case and compare repeat predictions from an injected model. The [launch checklist](DEPLOYMENT.md) covers trusted files, optional NLTK data and the API key for explanations.

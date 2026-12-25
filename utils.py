@@ -1,3 +1,5 @@
+from text_pipeline import predict as make_prediction
+
 import pandas as pd
 import numpy as np
 import re
@@ -13,45 +15,6 @@ import pickle
 from datetime import datetime
 import torch
 import torch.nn as nn
-
-# NLTK Setup and Error Handling
-def setup_nltk_safely():
-    """Setup NLTK data with error handling"""
-    try:
-        # Try to download required NLTK data
-        nltk.download('punkt', quiet=True)
-        nltk.download('stopwords', quiet=True)
-        nltk.download('wordnet', quiet=True)
-        nltk.download('averaged_perceptron_tagger', quiet=True)
-        nltk.download('punkt_tab', quiet=True)
-        return True
-    except Exception as e:
-        print(f"NLTK setup failed: {e}")
-        return False
-
-# Safe tokenization functions with fallbacks
-def safe_sentence_tokenize(text):
-    """Safely tokenize sentences with fallback"""
-    try:
-        return nltk.sent_tokenize(text)
-    except LookupError:
-        # Fallback: simple sentence splitting
-        import re
-        sentences = re.split(r'[.!?]+', text)
-        return [s.strip() for s in sentences if s.strip()]
-    except Exception:
-        # Ultimate fallback
-        return text.split('. ')
-
-def safe_word_tokenize(text):
-    """Safely tokenize words with fallback"""
-    try:
-        return nltk.word_tokenize(text)
-    except LookupError:
-        # Fallback: simple word splitting
-        return text.split()
-    except Exception:
-        return text.split()
 
 # Fallback text processing without NLTK
 def safe_sentence_tokenize(text):
@@ -153,8 +116,7 @@ def safe_extract_text_statistics(text):
     
     return stats
 
-# Initialize NLTK
-setup_nltk_safely()
+
 
 def extract_text_from_pdf(uploaded_file):
     """Extract text from PDF file"""
@@ -186,12 +148,12 @@ def extract_text_statistics(text):
     # Basic counts
     stats['character_count'] = len(text)
     stats['word_count'] = len(text.split())
-    stats['sentence_count'] = len(nltk.sent_tokenize(text))
+    stats['sentence_count'] = len(safe_sentence_tokenize(text))
     stats['paragraph_count'] = len([p for p in text.split('\n\n') if p.strip()])
     
     # Average lengths
     words = text.split()
-    sentences = nltk.sent_tokenize(text)
+    sentences = safe_sentence_tokenize(text)
     
     stats['avg_word_length'] = np.mean([len(word) for word in words]) if words else 0
     stats['avg_sentence_length'] = np.mean([len(sent.split()) for sent in sentences]) if sentences else 0
@@ -479,62 +441,6 @@ class RNNTextClassifier(nn.Module):
         dropped = self.dropout(final_hidden)
         output = self.fc(dropped)
         return output
-
-def preprocess_text_ml(text):
-    """Preprocess text for ML models"""
-    text = text.lower()
-    text = re.sub(r'[^a-zA-Z\s]', '', text)
-    text = ' '.join(text.split())
-    return text
-
-def preprocess_text_dl(text, vocab_to_idx, max_seq_length=100):
-    """Preprocess text for deep learning models"""
-    text = text.lower()
-    text = re.sub(r'[^a-zA-Z\s]', '', text)
-    words = text.split()
-    indices = []
-    for word in words:
-        if word in vocab_to_idx:
-            indices.append(vocab_to_idx[word])
-        else:
-            indices.append(vocab_to_idx.get('<UNK>', 1))
-    if len(indices) < max_seq_length:
-        indices.extend([0] * (max_seq_length - len(indices)))
-    else:
-        indices = indices[:max_seq_length]
-    return torch.tensor(indices, dtype=torch.long).unsqueeze(0)
-
-def make_prediction(text, model_name, models):
-    """Make prediction using the selected model"""
-    try:
-        if model_name in ['cnn', 'lstm', 'rnn'] and 'vocab_to_idx' in models:
-            return make_dl_prediction(text, model_name, models)
-        else:
-            return make_ml_prediction(text, model_name, models)
-    except Exception as e:
-        return None, None, None
-
-def make_ml_prediction(text, model_name, models):
-    """Make prediction using ML models"""
-    processed_text = preprocess_text_ml(text)
-    X = models['vectorizer'].transform([processed_text])
-    model = models[model_name]
-    prediction = model.predict(X)[0]
-    probabilities = model.predict_proba(X)[0]
-    confidence = max(probabilities)
-    return prediction, probabilities, confidence
-
-def make_dl_prediction(text, model_name, models):
-    """Make prediction using deep learning models"""
-    input_tensor = preprocess_text_dl(text, models['vocab_to_idx'])
-    model = models[model_name]
-    with torch.no_grad():
-        outputs = model(input_tensor)
-        probabilities = torch.softmax(outputs, dim=1)
-        prediction = torch.argmax(probabilities, dim=1).item()
-    probs = probabilities.numpy()[0]
-    confidence = max(probs)
-    return prediction, probs, confidence
 
 def ensemble_predict_tool(models):
     def predict_func(text):

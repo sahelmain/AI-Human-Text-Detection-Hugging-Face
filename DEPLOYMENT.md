@@ -1,45 +1,9 @@
-# Deployment Guide for Hugging Face Spaces
+# Streamlit launch checklist
 
-## Quick Deploy to Hugging Face Spaces
+1. Set the working directory to the repository root. Install `requirements.txt` and run `python -m unittest discover -v`.
+2. Keep `models/`, `text_pipeline.py`, `utils.py` and `historical_results.json` beside the entry point. Only use trusted weights and serialized artifacts. The vocabulary and model files must come from the same run.
+3. Launch `python -m streamlit run app.py`. Optional NLTK data can be installed separately with `python setup_nltk.py`. The statistics view has a fallback when tokenization data is absent.
+4. Test Text Analysis with an English paragraph, then try Model Comparison and inspect the historical-results caveat. Each model used should appear in the sidebar.
+5. Enable optional explanations only if you have configured a valid `OPENAI_API_KEY` in Streamlit secrets and have permission to share the submitted text. Keep credentials out of Git.
 
-1. **Create a new Space on Hugging Face:**
-   - Go to https://huggingface.co/new-space
-   - Choose "Streamlit" as the SDK
-   - Select the appropriate hardware (CPU should be sufficient)
-
-2. **Clone and push this repository:**
-   ```bash
-   git clone https://github.com/sahelmain/AI-Human-Text-Detection-Hugging-Face.git
-   cd AI-Human-Text-Detection-Hugging-Face
-   git remote add hf https://huggingface.co/spaces/YOUR_USERNAME/YOUR_SPACE_NAME
-   git push hf main
-   ```
-
-3. **Space Configuration:**
-   The app is configured with the proper metadata in README.md:
-   - SDK: streamlit
-   - Python version: 3.8+
-   - Entry point: app.py
-
-## Features Ready for Deployment
-
-✅ **Models**: All pre-trained models included
-✅ **Dependencies**: Optimized requirements.txt
-✅ **NLTK Data**: Automatic download on startup
-✅ **UI Configuration**: Streamlit config optimized
-✅ **Performance**: Cached model loading
-
-## Hardware Requirements
-
-- **CPU**: 2 cores minimum (recommended)
-- **RAM**: 4GB minimum, 8GB recommended
-- **Storage**: 500MB for models and dependencies
-
-## Environment Variables (Optional)
-
-Create a `.env` file based on `.env.example` if you need to customize:
-- OPENAI_API_KEY (for AI agent features)
-- Model cache settings
-- Performance optimizations
-
-The app will work without these variables using fallback configurations.
+Run these checks in the target environment. Local tests use synthetic inputs and do not verify a hosted deployment or its performance.

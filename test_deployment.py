@@ -5,7 +5,6 @@ import unittest
 import os
 import sys
 import tempfile
-import pickle
 from pathlib import Path
 from typing import Dict, Any, List
 import streamlit as st
@@ -63,24 +62,12 @@ class DeploymentTests(unittest.TestCase):
                 f"Key model file {model_file} is missing"
             )
     
-    def test_model_files_valid(self):
-        """Test that model files can be loaded."""
-        model_files = [
-            "svm_model.pkl",
-            "tfidf_vectorizer.pkl",
-            "decision_tree_model.pkl"
-        ]
-        
-        for model_file in model_files:
-            model_path = self.models_dir / model_file
-            if model_path.exists():
-                try:
-                    with open(model_path, 'rb') as f:
-                        model = pickle.load(f)
-                    self.assertIsNotNone(model, f"Model {model_file} loaded as None")
-                except Exception as e:
-                    self.fail(f"Failed to load model {model_file}: {str(e)}")
-    
+    def test_model_files_nonempty(self):
+        """Inspect file sizes only. Never deserialize artifacts in a repository test."""
+        for name in ["svm_model", "tfidf_vectorizer", "decision_tree_model",
+                     "adaboost_model", "CNN", "LSTM", "RNN", "model_configs", "vocab_to_idx"]:
+            self.assertGreater((self.models_dir / f"{name}.pkl").stat().st_size, 0)
+
     def test_requirements_file_valid(self):
         """Test that requirements.txt is valid."""
         requirements_file = self.test_dir / "requirements.txt"
@@ -150,7 +137,9 @@ class DeploymentTests(unittest.TestCase):
             import sklearn
             
             # Test custom module imports
-            from utils import AITextDetector
+            from utils import make_prediction
+            from text_pipeline import predict
+            self.assertIs(make_prediction, predict)
             
         except ImportError as e:
             self.fail(f"Critical import failed: {str(e)}")
@@ -182,7 +171,7 @@ class DeploymentTests(unittest.TestCase):
             security_features = [
                 "RateLimiter",
                 "InputValidator",
-                "sanitize_text"
+                "validate_and_sanitize_input"
             ]
             
             for feature in security_features:

@@ -8,6 +8,9 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
+import json
+from pathlib import Path
+
 import pandas as pd
 import numpy as np
 import pickle
@@ -30,76 +33,14 @@ from langchain.prompts import PromptTemplate
 from langchain.chains import LLMChain
 
 # Import our utility functions
+from text_pipeline import predict
 from utils import (
     extract_text_from_pdf, extract_text_from_docx, 
     extract_text_statistics, analyze_text_features,
     generate_analysis_report, create_downloadable_excel_report,
     create_bull_agent, create_bear_agent, create_supervisor_agent,
-    make_prediction, preprocess_text_ml, preprocess_text_dl,
-    make_ml_prediction, make_dl_prediction, ensemble_predict_tool
+    ensemble_predict_tool
 )
-
-# AGGRESSIVE NLTK Data Setup for Hugging Face Spaces
-@st.cache_resource
-def setup_nltk():
-    """Download and setup NLTK requirements with multiple fallbacks for cloud deployment"""
-    try:
-        import ssl
-        try:
-            _create_unverified_https_context = ssl._create_unverified_context
-        except AttributeError:
-            pass
-        else:
-            ssl._create_default_https_context = _create_unverified_https_context
-        
-        # Set up NLTK data path for cloud environments
-        import os
-        nltk_data_paths = [
-            '/home/user/nltk_data',
-            '/tmp/nltk_data', 
-            os.path.expanduser('~/nltk_data'),
-            './nltk_data'
-        ]
-        
-        for path in nltk_data_paths:
-            if not os.path.exists(path):
-                try:
-                    os.makedirs(path, exist_ok=True)
-                except:
-                    continue
-            try:
-                nltk.data.path.insert(0, path)
-            except:
-                pass
-        
-        # Download essential NLTK data with better error handling
-        required_packages = ['punkt', 'averaged_perceptron_tagger', 'stopwords', 'wordnet']
-        
-        for package in required_packages:
-            try:
-                # Check if already exists
-                nltk.data.find(f'tokenizers/{package}')
-            except LookupError:
-                for download_dir in [None] + nltk_data_paths:
-                    try:
-                        if download_dir:
-                            nltk.download(package, download_dir=download_dir, quiet=True)
-                        else:
-                            nltk.download(package, quiet=True)
-                        break
-                    except:
-                        continue
-        
-        return True
-    except Exception as e:
-        st.warning(f"⚠️ NLTK setup issue (app will continue): {str(e)[:100]}")
-        return False
-
-# Setup NLTK data
-try:
-    nltk_ready = setup_nltk()
-except Exception:
-    nltk_ready = False
 
 # Fallback text processing without NLTK
 def safe_sentence_tokenize(text):
@@ -1154,95 +1095,29 @@ def load_models():
                         model_path = os.path.join(models_dir, f'{model_name.upper()}.pkl')
                         if os.path.exists(model_path):
                             try:
-                                # Use safer loading with explicit weights_only=False to avoid torch.classes error
-                                state_dict = torch.load(model_path, map_location='cpu', weights_only=False)
+                                state_dict = torch.load(model_path, map_location="cpu", weights_only=True)
                                 model_class.load_state_dict(state_dict)
                                 model_class.eval()
                                 models[model_name] = model_class
                                 model_status[model_name] = True
                             except Exception as e:
                                 st.warning(f"Failed to load {model_name.upper()} model: {e}")
-                                # Try alternative loading method for compatibility
-                                try:
-                                    # Fallback: load with pickle directly
-                                    with open(model_path, 'rb') as f:
-                                        state_dict = pickle.load(f)
-                                    model_class.load_state_dict(state_dict)
-                                    model_class.eval()
-                                    models[model_name] = model_class
-                                    model_status[model_name] = True
-                                except Exception as e2:
-                                    st.warning(f"All loading methods failed for {model_name.upper()}: {e2}")
-                except:
-                    pass
-        
+                except (OSError, KeyError, ValueError, pickle.UnpicklingError) as exc:
+                    st.warning(f"Could not read the neural model configuration: {exc}")
+
         return models, model_status
         
     except Exception as e:
         st.error(f"Error loading models: {e}")
         return None, None
 
-def preprocess_text_ml(text):
-    """Preprocess text for ML models"""
-    text = text.lower()
-    text = re.sub(r'[^a-zA-Z\s]', '', text)
-    text = ' '.join(text.split())
-    return text
-
-def preprocess_text_dl(text, vocab_to_idx, max_seq_length=100):
-    """Preprocess text for deep learning models"""
-    text = text.lower()
-    text = re.sub(r'[^a-zA-Z\s]', '', text)
-    words = text.split()
-    
-    indices = []
-    for word in words:
-        if word in vocab_to_idx:
-            indices.append(vocab_to_idx[word])
-        else:
-            indices.append(vocab_to_idx.get('<UNK>', 1))
-    
-    if len(indices) < max_seq_length:
-        indices.extend([0] * (max_seq_length - len(indices)))
-    else:
-        indices = indices[:max_seq_length]
-    
-    return torch.tensor(indices, dtype=torch.long).unsqueeze(0)
-
 def make_prediction(text, model_name, models):
-    """Make prediction using the selected model"""
     try:
-        if model_name in ['cnn', 'lstm', 'rnn'] and TORCH_AVAILABLE and 'vocab_to_idx' in models:
-            return make_dl_prediction(text, model_name, models)
-        else:
-            return make_ml_prediction(text, model_name, models)
-    except Exception as e:
-        st.error(f"Error making prediction: {e}")
+        return predict(text, model_name, models)
+    except (ValueError, KeyError, RuntimeError) as exc:
+        st.error(f"Could not run {model_name}: {exc}")
         return None, None, None
 
-def make_ml_prediction(text, model_name, models):
-    """Make prediction using ML models"""
-    processed_text = preprocess_text_ml(text)
-    X = models['vectorizer'].transform([processed_text])
-    model = models[model_name]
-    prediction = model.predict(X)[0]
-    probabilities = model.predict_proba(X)[0]
-    confidence = max(probabilities)
-    return prediction, probabilities, confidence
-
-def make_dl_prediction(text, model_name, models):
-    """Make prediction using deep learning models"""
-    input_tensor = preprocess_text_dl(text, models['vocab_to_idx'])
-    model = models[model_name]
-    
-    with torch.no_grad():
-        outputs = model(input_tensor)
-        probabilities = torch.softmax(outputs, dim=1)
-        prediction = torch.argmax(probabilities, dim=1).item()
-        
-    probs = probabilities.numpy()[0]
-    confidence = max(probs)
-    return prediction, probs, confidence
 
 def create_confidence_chart(probabilities):
     """Create confidence visualization"""
@@ -1371,6 +1246,47 @@ def get_download_link(file_bytes, file_name, file_type):
     href = f'<a href="data:{file_type};base64,{b64}" download="{file_name}">📥 Download {file_name}</a>'
     return href 
 
+def display_ai_explanation(text, prediction, probabilities, confidence, model_name):
+    """Display AI agent explanation for text classification"""
+
+    pred_label = "AI-Generated" if prediction == 1 else "Human-Written"
+    with st.expander("🤖 Detailed AI Agent Explanation", expanded=True):
+        try:
+            llm = ChatOpenAI(
+                openai_api_key=st.secrets.get("OPENAI_API_KEY", ""),
+                model="gpt-3.5-turbo",
+                temperature=0.7
+            )
+
+            prompt = PromptTemplate(
+                input_variables=["text", "prediction", "confidence", "model_name"],
+                template="You are an expert in AI text detection. Using the {model_name} model, explain in detail why this text is likely {prediction} with {confidence} model score. Highlight key linguistic patterns, style elements, and characteristics that led to this classification. Text: {text}"
+            )
+
+            chain = LLMChain(llm=llm, prompt=prompt)
+
+            explanation = chain.run(
+                text=text[:2000],
+                prediction=pred_label,
+                confidence=f"{confidence:.2%}",
+                model_name=model_name.upper()
+            )
+
+            # Split explanation into parts if needed for display
+            explanation_parts = explanation.split("\n\n")  # Split on double newlines for paragraphs
+
+            for part in explanation_parts:
+                if part.strip() == "":
+                    st.write("")
+                else:
+                    st.markdown(part)
+
+        except KeyError:
+            st.error("⚠️ OpenAI API key not found. Please add it in Streamlit secrets.")
+        except Exception as e:
+            st.error(f"Error generating explanation: {str(e)}")
+
+
 # Main App
 # Main Header with Enhanced Styling
 st.markdown("""
@@ -1416,7 +1332,7 @@ st.sidebar.markdown("""
 page = st.sidebar.selectbox(
     "Select Page:",
     ["🏠 Home", "🤖 AI Agent Explanation", "🔮 Text Analysis", "📁 File Upload", "⚖️ Model Comparison", "📊 Model Performance", "📈 Advanced Analytics"],
-    index=1,
+    index=2,
     help="Choose a page to navigate to different features"
 )
 
@@ -1426,6 +1342,12 @@ models, model_status = load_models()
 if models is None:
     st.error("Failed to load models. Please check that model files are present.")
     st.stop()
+
+st.caption(
+    "Experimental English essay classifiers. Model scores can be wrong and cannot "
+    "prove authorship. Neural models read only the beginning of long documents. "
+    "Optional AI explanations share text with OpenAI. Avoid sensitive documents."
+)
 
 # Enhanced Model Status in Sidebar
 st.sidebar.markdown("""
@@ -1444,18 +1366,18 @@ st.sidebar.markdown("""
 
 available_models = [k for k in models.keys() if k not in ['vectorizer', 'vocab_to_idx', 'model_configs']]
 
-# Enhanced model accuracy mapping with icons and categories
+# Sidebar model families
 model_info = {
-    'svm': {'accuracy': '96.38%', 'icon': '🎯', 'category': 'ML', 'color': '#8b5cf6'},
-    'decision_tree': {'accuracy': '84.99%', 'icon': '🌳', 'category': 'ML', 'color': '#06d6a0'}, 
-    'adaboost': {'accuracy': '85.50%', 'icon': '🚀', 'category': 'ML', 'color': '#f72585'},
-    'cnn': {'accuracy': '97.33%', 'icon': '🔥', 'category': 'DL', 'color': '#ffd60a'},
-    'lstm': {'accuracy': '94.52%', 'icon': '🔄', 'category': 'DL', 'color': '#003566'},
-    'rnn': {'accuracy': '82.75%', 'icon': '⚡', 'category': 'DL', 'color': '#0077b6'}
+    'svm': {'icon': '🎯', 'category': 'ML', 'color': '#8b5cf6'},
+    'decision_tree': {'icon': '🌳', 'category': 'ML', 'color': '#06d6a0'},
+    'adaboost': {'icon': '🚀', 'category': 'ML', 'color': '#f72585'},
+    'cnn': {'icon': '🔥', 'category': 'DL', 'color': '#ffd60a'},
+    'lstm': {'icon': '🔄', 'category': 'DL', 'color': '#003566'},
+    'rnn': {'icon': '⚡', 'category': 'DL', 'color': '#0077b6'}
 }
 
 for model in available_models:
-    info = model_info.get(model, {'accuracy': 'N/A', 'icon': '🤖', 'category': 'Other', 'color': '#6c757d'})
+    info = model_info.get(model, {'icon': '🤖', 'category': 'Other', 'color': '#6c757d'})
     model_display = model.replace('_', ' ').upper()
     
     st.sidebar.markdown(f"""
@@ -1508,7 +1430,7 @@ for model in available_models:
                 text-shadow: 0 1px 2px rgba(0,0,0,0.3);
                 box-shadow: 0 2px 8px {info['color']}30;
             ">
-                {info['accuracy']}
+                Loaded
             </div>
         </div>
     </div>
@@ -1538,7 +1460,7 @@ if page == "🏠 Home":
             line-height: 1.6;
         ">
             This comprehensive application uses both traditional machine learning and cutting-edge deep learning to 
-            distinguish between AI-generated and human-written text with <strong>up to 97.33% accuracy</strong>.
+            compare human and AI text predictions on English essays.
             Built with 6 advanced models and professional-grade analytics.
         </p>
     </div>
@@ -1591,67 +1513,13 @@ if page == "🏠 Home":
         </div>
         """, unsafe_allow_html=True)
     
-    # Model Performance Overview
-    st.markdown("""
-    <div class="section-header">
-        <h2 class="section-title">🏆 Model Performance Overview</h2>
-    </div>
-    """, unsafe_allow_html=True)
-    
-    performance_col1, performance_col2 = st.columns(2)
-    
-    with performance_col1:
-        st.markdown("#### 🧠 Deep Learning Models")
-        st.markdown("""
-        <div class="model-card">
-            <div class="model-name">🔥 CNN</div>
-            <div class="model-accuracy">97.33%</div>
-            <div class="model-description">Best overall performance with convolutional pattern recognition</div>
-        </div>
-        """, unsafe_allow_html=True)
-        
-        st.markdown("""
-        <div class="model-card">
-            <div class="model-name">🔄 LSTM</div>
-            <div class="model-accuracy">94.52%</div>
-            <div class="model-description">Excellent for sequential analysis and context understanding</div>
-        </div>
-        """, unsafe_allow_html=True)
-        
-        st.markdown("""
-        <div class="model-card">
-            <div class="model-name">⚡ RNN</div>
-            <div class="model-accuracy">82.75%</div>
-            <div class="model-description">Basic recurrent network for text processing</div>
-        </div>
-        """, unsafe_allow_html=True)
-    
-    with performance_col2:
-        st.markdown("#### ⚙️ Traditional ML Models")
-        st.markdown("""
-        <div class="model-card">
-            <div class="model-name">🎯 SVM</div>
-            <div class="model-accuracy">96.38%</div>
-            <div class="model-description">Support Vector Machine with robust feature-based classification</div>
-        </div>
-        """, unsafe_allow_html=True)
-        
-        st.markdown("""
-        <div class="model-card">
-            <div class="model-name">🌳 Decision Tree</div>
-            <div class="model-accuracy">84.99%</div>
-            <div class="model-description">Most interpretable model with clear decision paths</div>
-        </div>
-        """, unsafe_allow_html=True)
-        
-        st.markdown("""
-        <div class="model-card">
-            <div class="model-name">🚀 AdaBoost</div>
-            <div class="model-accuracy">85.50%</div>
-            <div class="model-description">Ensemble boosting method for improved accuracy</div>
-        </div>
-        """, unsafe_allow_html=True)
-    
+    st.markdown("#### Comparing the models")
+    st.write(
+        "Try the same essay in Model Comparison. The neural models use the first "
+        "part of the essay, while the classical models use TF-IDF features. "
+        "Model Performance describes the historical experiment and its limitations."
+    )
+
     # Quick Start Guide
     st.markdown("""
     <div class="section-header">
@@ -1693,12 +1561,12 @@ elif page == "🔮 Text Analysis":
     # Model selection with enhanced information
     model_options = available_models
     model_descriptions = {
-        'svm': '🎯 SVM (96.38%) - Support Vector Machine with high accuracy',
-        'decision_tree': '🌳 Decision Tree (84.99%) - Most interpretable model',
-        'adaboost': '🚀 AdaBoost (85.50%) - Ensemble boosting method',
-        'cnn': '🧠 CNN (97.33%) - Best performing deep learning model',
-        'lstm': '🔄 LSTM (94.52%) - Sequential pattern recognition',
-        'rnn': '⚡ RNN (82.75%) - Basic recurrent neural network'
+        'svm': '🎯 SVM - Support Vector Machine',
+        'decision_tree': '🌳 Decision Tree - Most interpretable model',
+        'adaboost': '🚀 AdaBoost - Ensemble boosting method',
+        'cnn': '🧠 CNN - Convolutional neural network',
+        'lstm': '🔄 LSTM - Sequential pattern recognition',
+        'rnn': '⚡ RNN - Basic recurrent neural network'
     }
     
     model_choice = st.selectbox(
@@ -1739,6 +1607,8 @@ elif page == "🔮 Text Analysis":
                 # Make prediction
                 prediction, probabilities, confidence = make_prediction(text_input, model_choice, models)
                 
+                if prediction is None:
+                    st.stop()
                 # Store results in session state
                 st.session_state.analysis_results = {
                     'prediction': prediction,
@@ -1895,7 +1765,7 @@ elif page == "🔮 Text Analysis":
             st.warning("⚠️ Please enter some text to analyze.")
 
     # Add AI Agent Explanation integration
-    if st.session_state.analysis_results is not None:
+    if st.session_state.analysis_results is not None and prediction is not None:
         if st.button("🤖 Get AI Agent Explanation", type="primary"):
             display_ai_explanation(
                 st.session_state.current_text,
@@ -1951,12 +1821,12 @@ elif page == "📁 File Upload":
             
             # Model descriptions for file upload section
             model_descriptions = {
-                'svm': '🎯 SVM (96.38%) - Support Vector Machine with high accuracy',
-                'decision_tree': '🌳 Decision Tree (84.99%) - Most interpretable model',
-                'adaboost': '🚀 AdaBoost (85.50%) - Ensemble boosting method',
-                'cnn': '🧠 CNN (97.33%) - Best performing deep learning model',
-                'lstm': '🔄 LSTM (94.52%) - Sequential pattern recognition',
-                'rnn': '⚡ RNN (82.75%) - Basic recurrent neural network'
+                'svm': '🎯 SVM - Support Vector Machine',
+                'decision_tree': '🌳 Decision Tree - Most interpretable model',
+                'adaboost': '🚀 AdaBoost - Ensemble boosting method',
+                'cnn': '🧠 CNN - Convolutional neural network',
+                'lstm': '🔄 LSTM - Sequential pattern recognition',
+                'rnn': '⚡ RNN - Basic recurrent neural network'
             }
             
             file_model_choice = st.selectbox(
@@ -2215,123 +2085,23 @@ elif page == "⚖️ Model Comparison":
 
 # MODEL PERFORMANCE PAGE (Enhanced)
 elif page == "📊 Model Performance":
-    st.markdown("### 📊 Model Performance Metrics & Analysis")
-    
-    # Performance data with more details
-    performance_data = {
-        'Model': ['CNN (DL)', 'LSTM (DL)', 'RNN (DL)', 'SVM (ML)', 'Decision Tree (ML)', 'AdaBoost (ML)'],
-        'Accuracy': [97.33, 94.52, 82.75, 96.38, 84.99, 85.50],
-        'Precision': [97.45, 94.68, 83.12, 96.42, 85.15, 85.68],
-        'Recall': [97.21, 94.36, 82.38, 96.34, 84.83, 85.32],
-        'F1-Score': [97.33, 94.52, 82.75, 96.38, 84.99, 85.50],
-        'Type': ['Deep Learning', 'Deep Learning', 'Deep Learning', 'Traditional ML', 'Traditional ML', 'Traditional ML'],
-        'Training Time': ['45 min', '52 min', '28 min', '8 min', '3 min', '12 min'],
-        'Prediction Speed': ['Fast', 'Medium', 'Fast', 'Very Fast', 'Instant', 'Fast']
-    }
-    
-    df = pd.DataFrame(performance_data)
-    
-    # Display performance table
-    st.markdown("#### 📋 Detailed Performance Metrics")
-    st.dataframe(df, use_container_width=True)
-    
-    # Performance visualizations
-    col1, col2 = st.columns(2)
-    
-    with col1:
-        # Accuracy comparison
-        fig1 = go.Figure()
-        
-        dl_models = df[df['Type'] == 'Deep Learning']
-        ml_models = df[df['Type'] == 'Traditional ML']
-        
-        fig1.add_trace(go.Bar(
-            name='Deep Learning',
-            x=dl_models['Model'],
-            y=dl_models['Accuracy'],
-            marker_color='#FF6B6B',
-            text=[f'{acc}%' for acc in dl_models['Accuracy']],
-            textposition='auto'
-        ))
-        
-        fig1.add_trace(go.Bar(
-            name='Traditional ML',
-            x=ml_models['Model'],
-            y=ml_models['Accuracy'],
-            marker_color='#4ECDC4',
-            text=[f'{acc}%' for acc in ml_models['Accuracy']],
-            textposition='auto'
-        ))
-        
-        fig1.update_layout(
-            title="Model Accuracy Comparison",
-            yaxis_title="Accuracy (%)",
-            height=400,
-            barmode='group'
-        )
-        
-        st.plotly_chart(fig1, use_container_width=True)
-    
-    with col2:
-        # Multi-metric radar chart
-        metrics = ['Accuracy', 'Precision', 'Recall', 'F1-Score']
-        
-        fig2 = go.Figure()
-        
-        # Add trace for each model
-        colors = ['#FF6B6B', '#FF8E8E', '#FFB1B1', '#4ECDC4', '#70D7D4', '#94E2DF']
-        for i, model in enumerate(df['Model']):
-            values = [df.iloc[i][metric] for metric in metrics]
-            fig2.add_trace(go.Scatterpolar(
-                r=values,
-                theta=metrics,
-                fill='toself',
-                name=model,
-                line_color=colors[i]
-            ))
-        
-        fig2.update_layout(
-            polar=dict(
-                radialaxis=dict(
-                    visible=True,
-                    range=[75, 100]
-                )),
-            showlegend=True,
-            title="Multi-Metric Performance Comparison",
-            height=400
-        )
-        
-        st.plotly_chart(fig2, use_container_width=True)
-    
-    # Model recommendations
-    st.markdown("---")
-    st.markdown("#### 🏆 Model Recommendations")
-    
-    rec_col1, rec_col2, rec_col3 = st.columns(3)
-    
-    with rec_col1:
-        st.markdown("""
-        **🥇 Best Overall Performance**
-        - **CNN**: 97.33% accuracy
-        - Best for general use cases
-        - Excellent balance of speed and accuracy
-        """)
-    
-    with rec_col2:
-        st.markdown("""
-        **⚡ Fastest Processing**
-        - **Decision Tree**: Instant predictions
-        - Good for real-time applications
-        - Most interpretable results
-        """)
-    
-    with rec_col3:
-        st.markdown("""
-        **🎯 Most Reliable**
-        - **SVM**: Consistent 96.38% accuracy
-        - Robust traditional ML approach
-        - Good feature interpretation
-        """)
+    st.markdown("### Historical neural model results")
+    results = json.loads(Path(__file__).with_name("historical_results.json").read_text())
+    st.warning(results["limitations"])
+    st.write(
+        f'At epoch {results["epoch"]}, the following accuracies were recorded on '
+        f'{results["evaluation_rows"]} of {results["labelled_rows"]} labelled essays.'
+    )
+    scores = results["accuracy_percent"]
+    historical = pd.DataFrame({"Model": scores.keys(), "Accuracy (%)": scores.values()})
+    st.dataframe(historical, hide_index=True, use_container_width=True)
+    chart = px.bar(historical, x="Model", y="Accuracy (%)", range_y=[0, 100])
+    st.plotly_chart(chart, use_container_width=True)
+    st.markdown(f'[Original training notebook and saved outputs]({results["source"]})')
+    st.caption(
+        "The classical models used a separate experiment. The unlabelled prediction "
+        "file cannot provide accuracy, precision or recall."
+    )
 
 # ADVANCED ANALYTICS PAGE (New Feature)
 elif page == "📈 Advanced Analytics":
@@ -2355,6 +2125,8 @@ elif page == "📈 Advanced Analytics":
                 # Run prediction with best model (CNN if available, otherwise SVM)
                 best_model = 'cnn' if 'cnn' in models else 'svm'
                 prediction, probabilities, confidence = make_prediction(analytics_text, best_model, models)
+                if prediction is None:
+                    st.stop()
                 
                 # Display main insights
                 st.markdown("#### 🎯 Key Insights")
@@ -2517,7 +2289,7 @@ elif page == "📈 Advanced Analytics":
 # AI AGENT EXPLANATION PAGE (New Feature)
 elif page == "🤖 AI Agent Explanation":
     st.markdown("### 🤖 AI Agent Explanation")
-    st.markdown("Get AI-generated explanations for text classifications using an LLM agent.")
+    st.markdown("Generate commentary on text classifications. Explanations can be inaccurate.")
 
     agent_text = st.text_area("Enter text for explained analysis:", height=200)
 
@@ -2528,6 +2300,8 @@ elif page == "🤖 AI Agent Explanation":
                 agent_model = 'cnn' if 'cnn' in models else 'svm'
                 prediction, probabilities, confidence = make_prediction(agent_text, agent_model, models)
                 
+                if prediction is None:
+                    st.stop()
                 pred_label = "AI-Generated" if prediction == 1 else "Human-Written"
                 ai_prob = probabilities[1] if len(probabilities) > 1 else confidence
                 
@@ -2540,7 +2314,7 @@ elif page == "🤖 AI Agent Explanation":
                     
                     prompt = PromptTemplate(
                         input_variables=["text", "prediction", "confidence"],
-                        template="You are an expert in AI text detection. Explain in detail why this text is likely {prediction} with {confidence}% confidence. Highlight key linguistic patterns, style elements, and characteristics that led to this classification. Text: {text}"
+                        template="You are an expert in AI text detection. Explain in detail why this text is likely {prediction} with {confidence} model score. Highlight key linguistic patterns, style elements, and characteristics that led to this classification. Text: {text}"
                     )
                     
                     chain = LLMChain(llm=llm, prompt=prompt)
@@ -2548,7 +2322,7 @@ elif page == "🤖 AI Agent Explanation":
                     explanation = chain.run(
                         text=agent_text[:2000],  # Limit length for LLM
                         prediction=pred_label,
-                        confidence=f"{ai_prob:.2%}"
+                        confidence=f"{confidence:.2%}"
                     )
                     
                     st.markdown("#### 📝 AI Agent Explanation")
@@ -2705,46 +2479,4 @@ st.markdown("""
     <p>Enhanced with Deep Learning | Built with Streamlit | Comprehensive Analysis & Reporting</p>
     <p>Features: File Upload • Advanced Analytics • Model Comparison • Report Generation</p>
 </div>
-""", unsafe_allow_html=True) 
-
-def display_ai_explanation(text, prediction, probabilities, confidence, model_name):
-    """Display AI agent explanation for text classification"""
-
-    pred_label = "AI-Generated" if prediction == 1 else "Human-Written"
-    ai_prob = probabilities[1] if len(probabilities) > 1 else confidence
-
-    with st.expander("🤖 Detailed AI Agent Explanation", expanded=True):
-        try:
-            llm = ChatOpenAI(
-                openai_api_key=st.secrets.get("OPENAI_API_KEY", ""),
-                model="gpt-3.5-turbo",
-                temperature=0.7
-            )
-
-            prompt = PromptTemplate(
-                input_variables=["text", "prediction", "confidence", "model_name"],
-                template="You are an expert in AI text detection. Using the {model_name} model, explain in detail why this text is likely {prediction} with {confidence}% confidence. Highlight key linguistic patterns, style elements, and characteristics that led to this classification. Text: {text}"
-            )
-
-            chain = LLMChain(llm=llm, prompt=prompt)
-
-            explanation = chain.run(
-                text=text[:2000],
-                prediction=pred_label,
-                confidence=f"{ai_prob:.2%}",
-                model_name=model_name.upper()
-            )
-
-            # Split explanation into parts if needed for display
-            explanation_parts = explanation.split("\n\n")  # Split on double newlines for paragraphs
-
-            for part in explanation_parts:
-                if part.strip() == "":
-                    st.write("")
-                else:
-                    st.markdown(part)
-
-        except KeyError:
-            st.error("⚠️ OpenAI API key not found. Please add it in Streamlit secrets.")
-        except Exception as e:
-            st.error(f"Error generating explanation: {str(e)}")
+""", unsafe_allow_html=True)
